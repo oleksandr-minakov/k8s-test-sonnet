@@ -1,0 +1,99 @@
+name: Release Please
+
+# Triggered manually only.
+# After the cascade is proven reliable end-to-end, switch to:
+#   on:
+#     workflow_dispatch:
+#     push:
+#       branches: ['release-*']
+#       paths: [version.txt]
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  release-please:
+    name: Release Please
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    outputs:
+      release_created: ${{ steps.release.outputs.release_created }}
+      tag_name: ${{ steps.release.outputs.tag_name }}
+    steps:
+      - name: Run release-please
+        id: release
+        uses: googleapis/release-please-action@v4
+        with:
+          release-type: simple
+          target-branch: release-1.32
+          package-name: kubernetes-lts
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+  bump-build-repo:
+    name: Bump build repo VERSION
+    needs: release-please
+    if: needs.release-please.outputs.release_created == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Bump VERSION in build repo
+        env:
+          BUILD_REPO_TOKEN: ${{ secrets.BUILD_REPO_TOKEN }}
+          TAG_NAME: ${{ needs.release-please.outputs.tag_name }}
+        run: |
+          set -euo pipefail
+
+          if [[ -z "${BUILD_REPO_TOKEN:-}" ]]; then
+            echo "WARNING: BUILD_REPO_TOKEN secret is not set."
+            echo "Cannot auto-create build-repo PR."
+            echo "Please manually update VERSION in oleksandr-minakov/control-repo-test-sonnet"
+            echo "  to: ${TAG_NAME}"
+            echo "  branch: release-1.32"
+            exit 0
+          fi
+
+          BUILD_REPO="oleksandr-minakov/control-repo-test-sonnet"
+          BASE_BRANCH="release-1.32"
+          BRANCH="chore/version-${TAG_NAME}"
+
+          git clone --depth=1 --branch "${BASE_BRANCH}" \
+            "https://x-access-token:${BUILD_REPO_TOKEN}@github.com/${BUILD_REPO}.git" \
+            /tmp/build-repo
+
+          cd /tmp/build-repo
+          git config user.email "lts-release-bot@mirantis.com"
+          git config user.name "LTS Release Bot"
+
+          git checkout -b "${BRANCH}"
+          printf '%s\n' "${TAG_NAME}" > VERSION
+          git add VERSION
+          git commit -m "chore: bump VERSION to ${TAG_NAME}"
+          git push origin "${BRANCH}"
+
+          # Write PR body to file to avoid YAML heredoc issues
+          printf '%s\n' \
+            "Automated version bump from source-repo release." \
+            "" \
+            "Merging this PR triggers the image build for all 6 LTS Kubernetes components via \`build.yaml\`." \
+            "" \
+            "**Components built on merge:**" \
+            "- kube-apiserver (OCI image)" \
+            "- kube-controller-manager (OCI image)" \
+            "- kube-scheduler (OCI image)" \
+            "- kube-proxy (OCI image)" \
+            "- kubelet (Debian package)" \
+            "- kubectl (Debian package)" \
+            > /tmp/pr-body.md
+
+          GH_TOKEN="${BUILD_REPO_TOKEN}" gh pr create \
+            --repo "${BUILD_REPO}" \
+            --base "${BASE_BRANCH}" \
+            --head "${BRANCH}" \
+            --title "chore: bump VERSION to ${TAG_NAME}" \
+            --body-file /tmp/pr-body.md
+
+          echo "Build repo PR created for ${TAG_NAME}"

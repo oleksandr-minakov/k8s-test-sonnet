@@ -1,0 +1,103 @@
+name: LTS CI Tests
+
+on:
+  push:
+    branches: ['release-*']
+    paths-ignore:
+      - "**.md"
+      - "docs/**"
+      - "version.txt"
+      - "CHANGELOG.md"
+  pull_request:
+    branches: ['release-*']
+    paths-ignore:
+      - "**.md"
+      - "docs/**"
+      - "version.txt"
+      - "CHANGELOG.md"
+
+jobs:
+  unit:
+    name: Unit tests – ${{ matrix.component }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        component:
+          - kube-apiserver
+          - kube-controller-manager
+          - kube-scheduler
+          - kube-proxy
+          - kubelet
+          - kubectl
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Detect Go version
+        id: goversion
+        run: |
+          if [[ -f .go-version ]]; then
+            echo "version=$(tr -d '[:space:]' < .go-version)" >> "$GITHUB_OUTPUT"
+          else
+            echo "version=1.23.4" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: ${{ steps.goversion.outputs.version }}
+          cache: false
+
+      - name: Unit tests – ${{ matrix.component }}
+        env:
+          GOFLAGS: "-mod=vendor -trimpath -buildvcs=false"
+          GOPROXY: "off"
+          GOSUMDB: "off"
+        run: |
+          go test -timeout 600s ./cmd/${{ matrix.component }}/...
+
+  build:
+    name: Build all components
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Detect Go version
+        id: goversion
+        run: |
+          if [[ -f .go-version ]]; then
+            echo "version=$(tr -d '[:space:]' < .go-version)" >> "$GITHUB_OUTPUT"
+          else
+            echo "version=1.23.4" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: ${{ steps.goversion.outputs.version }}
+          cache: false
+
+      - name: Build all six components
+        env:
+          GOFLAGS: "-mod=vendor -trimpath -buildvcs=false"
+          GOPROXY: "off"
+          GOSUMDB: "off"
+          CGO_ENABLED: "0"
+          GOOS: "linux"
+          GOARCH: "amd64"
+        run: |
+          for component in \
+            kube-apiserver \
+            kube-controller-manager \
+            kube-scheduler \
+            kube-proxy \
+            kubelet \
+            kubectl; do
+            echo "==> Building ${component}"
+            go build ./cmd/${component}/
+          done
+          echo "==> All six components compiled successfully"
